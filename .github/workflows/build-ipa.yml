@@ -1,0 +1,68 @@
+name: Build unsigned IPA
+
+# Compiles the Unity iOS Xcode export (uploaded as the "Build_iOS.tar.gz"
+# asset of release `source`) into an unsigned .ipa on a macOS runner.
+# The .ipa is signed and installed on the iPhone later from Windows (Sideloadly).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Download Xcode project
+        run: |
+          gh release download source --repo "$GITHUB_REPOSITORY" --pattern Build_iOS.tar.gz --dir "$RUNNER_TEMP"
+          tar -xzf "$RUNNER_TEMP/Build_iOS.tar.gz" -C "$RUNNER_TEMP"
+
+      - name: Archive (no code signing)
+        working-directory: ${{ runner.temp }}/Build_iOS
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Unity-iPhone.xcodeproj \
+            -scheme Unity-iPhone \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/ProjekARMinimal.xcarchive" \
+            archive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            | tee "$RUNNER_TEMP/xcodebuild.log" | grep -E "error:|warning: .*il2cpp|\*\* ARCHIVE" || true
+          test -d "$RUNNER_TEMP/ProjekARMinimal.xcarchive/Products/Applications"
+
+      - name: Package IPA
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir -p Payload
+          cp -R ProjekARMinimal.xcarchive/Products/Applications/*.app Payload/
+          ls Payload
+          zip -qry ProjekARMinimal.ipa Payload
+          ls -lh ProjekARMinimal.ipa
+
+      - name: Publish IPA to release "ipa"
+        run: |
+          gh release view ipa --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create ipa --repo "$GITHUB_REPOSITORY" --title "Unsigned IPA" --notes "Unsigned build. Sign and install with Sideloadly."
+          gh release upload ipa "$RUNNER_TEMP/ProjekARMinimal.ipa" --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: ${{ runner.temp }}/xcodebuild.log
+          if-no-files-found: ignore
